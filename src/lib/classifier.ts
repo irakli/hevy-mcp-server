@@ -41,7 +41,16 @@ interface HevyExercise {
 interface HevyWorkout {
 	id: string;
 	title?: string;
+	start_time?: string;
 	exercises?: HevyExercise[];
+}
+
+/** One set from GET /v1/exercise_history/{id} (api.json ExerciseHistoryEntry). */
+interface ExerciseHistoryEntry {
+	workout_id?: string;
+	weight_kg?: number | null;
+	reps?: number | null;
+	set_type?: string;
 }
 
 /**
@@ -53,9 +62,14 @@ export async function classify(
 	workout: HevyWorkout,
 	client: HevyClient,
 ): Promise<ClassificationResult> {
-	const weekN = currentWeekNumber();
+	// Judge RPE against the band of the week the workout happened in, not
+	// the week it was saved or re-saved in (they differ for late logs).
+	const startTime = workout.start_time ? new Date(workout.start_time) : null;
+	const workoutDate =
+		startTime && !Number.isNaN(startTime.getTime()) ? startTime : new Date();
+	const weekN = currentWeekNumber(workoutDate);
 	const rpeTarget = targetRpeForWeek(weekN);
-	const pattern = todayPattern();
+	const pattern = todayPattern(workoutDate);
 
 	let pr: {
 		lift: string;
@@ -175,31 +189,25 @@ function hasRpeSets(workout: HevyWorkout): boolean {
 }
 
 /**
- * Walks the exercise-history response (paginated workouts) and finds
- * the highest weight previously logged for this exercise at >= the
- * given rep count. Excludes the current workout itself (by id).
+ * Finds the highest weight previously logged for this exercise at >= the
+ * given rep count, from the flat set list Hevy returns in
+ * `exercise_history`. Skips the current workout (by id) and warm-up sets.
  */
-function extractPreviousBest(
-	history: any,
+export function extractPreviousBest(
+	history: { exercise_history?: ExerciseHistoryEntry[] } | null | undefined,
 	currentWorkoutId: string,
 	minReps: number,
 ): number | null {
-	// Hevy's getExerciseHistory returns nested workouts containing the
-	// exercise; we scan all sets in all workouts excluding current.
 	let best: number | null = null;
-	const workouts = history?.workouts ?? history?.data ?? [];
-	for (const w of workouts) {
-		if (w.id === currentWorkoutId) continue;
-		for (const ex of w.exercises ?? []) {
-			for (const s of ex.sets ?? []) {
-				if (
-					typeof s.weight_kg === "number" &&
-					typeof s.reps === "number" &&
-					s.reps >= minReps
-				) {
-					if (best === null || s.weight_kg > best) best = s.weight_kg;
-				}
-			}
+	for (const s of history?.exercise_history ?? []) {
+		if (s.workout_id === currentWorkoutId) continue;
+		if (s.set_type === "warmup") continue;
+		if (
+			typeof s.weight_kg === "number" &&
+			typeof s.reps === "number" &&
+			s.reps >= minReps
+		) {
+			if (best === null || s.weight_kg > best) best = s.weight_kg;
 		}
 	}
 	return best;
